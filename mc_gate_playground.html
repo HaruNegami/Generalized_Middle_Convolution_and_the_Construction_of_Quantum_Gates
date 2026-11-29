@@ -1,0 +1,109 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MC gate playground</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f7f4;color:#152e30;font:16px/1.5 "DM Sans",system-ui,sans-serif}main{max-width:960px;margin:auto;padding:2rem 1rem}h1{font-size:clamp(2rem,6vw,3.5rem);line-height:1.1;margin:0 0 1rem}h2{font-size:1.2rem}section{background:white;border:1px solid #cbd7d0;border-radius:12px;padding:1.2rem;margin:1rem 0}label{display:block;font-weight:650;margin:.7rem 0 .25rem}button,select,input,textarea{font:inherit;padding:.55rem;border:1px solid #97ada4;border-radius:6px;max-width:100%}textarea{width:100%;font-family:monospace}button{background:#14615b;color:white;cursor:pointer}button.secondary{background:white;color:#134d49}button:hover{filter:brightness(.93)}pre{overflow:auto;background:#f4f7f5;padding:1rem}details{margin-top:.8rem}#status{font-weight:650}.small{font-size:.9rem;color:#48615f}button:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #429d98}
+</style><main><h1>MC gate playground</h1><p>Choose a middle-convolution input, then impose relations on its two output generators.</p>
+<section><label for="family">Input family</label><select id="family"><option value="d">Rank-one cyclic input → dihedral pair</option><option value="q">Rank-three input → two-qubit example</option></select>
+<div id="orderBox"><label for="order">Rotation order m</label><input type="number" min="3" max="128" id="order" value="4"></div>
+<label for="relations">Output relations · one equality per line</label><textarea id="relations" rows="3" spellcheck="false">A*B+B*A=0</textarea>
+<div><button id="run">Compute quotient</button></div>
+<details><summary>Relation syntax</summary><p>Use A, B, I, integer scalars, +, -, *, parentheses and signed integer powers. Products require *. Examples: A^2=I, (B*A)^8=I, A*B*A=B*A*B. Leave the input empty to retain the full output.</p></details>
+<p>Try an example</p><button class="secondary" data-preset="p">Pauli · anticommutation</button> <button class="secondary" data-preset="h">Hadamard · anticommutation</button> <button class="secondary" data-preset="b">Braid relation</button> <button class="secondary" data-preset="q">Two qubits · A⁴ = I</button></section>
+<section aria-live="polite"><h2>Output quotient</h2><p id="status"></p><div id="detail"></div></section>
+<details><summary>Method and basis</summary><p>The dihedral family uses the explicit MC formula of Example 8.4 in a common orthonormal qubit basis. The rank-three example uses the two multiplicative convolution block rows of Example 8.14. For these inputs the ordinary middle quotient removes no dimensions. For each additional equation we take the image of its difference, close the sum of these images under both generators, and quotient by that invariant subspace. A zero-dimensional quotient supports no gates.</p><p>Quotient coordinates for the rank-three example come from a Euclidean complement in block coordinates. These matrices describe the induced actions before unitarization. Their entries can differ from the orthonormal encoding in the Python demo. Calculations use double precision and numerical rank decisions. This is an output-quotient experiment.</p></details></main>
+<script>
+"use strict";
+// Complex scalars are [real, imaginary]. Matrices use row-major arrays.
+const c=(r,i=0)=>[r,i], plus=(a,b)=>c(a[0]+b[0],a[1]+b[1]), neg=a=>c(-a[0],-a[1]),
+times=(a,b)=>c(a[0]*b[0]-a[1]*b[1],a[0]*b[1]+a[1]*b[0]), conj=a=>c(a[0],-a[1]),
+abs=a=>Math.hypot(...a), inv=a=>times(conj(a),c(1/(abs(a)**2)));
+const mat=(n,m,f)=>Array.from({length:n},(_,i)=>Array.from({length:m},(_,j)=>f(i,j))),
+eye=n=>mat(n,n,(i,j)=>c(+(i===j))), sum=v=>v.reduce(plus,c(0)),
+add=(a,b)=>mat(a.length,a[0].length,(i,j)=>plus(a[i][j],b[i][j])),
+scale=(a,k)=>a.map(row=>row.map(x=>times(x,k))),
+sub=(a,b)=>add(a,scale(b,c(-1))), col=(a,j)=>a.map(row=>row[j]),
+mv=(a,v)=>a.map(row=>sum(row.map((x,j)=>times(x,v[j])))),
+dot=(u,v)=>sum(u.map((x,j)=>times(conj(x),v[j]))),
+mul=(a,b)=>mat(a.length,b[0].length,(i,j)=>sum(a[i].map((x,k)=>times(x,b[k][j]))));
+function inverse(a){
+ const n=a.length, rows=a.map((r,i)=>r.concat(eye(n)[i]));
+ for(let j=0;j<n;j++){
+  let p=j;for(let i=j+1;i<n;i++)if(abs(rows[i][j])>abs(rows[p][j]))p=i;
+  if(abs(rows[p][j])<1e-12)throw Error("Matrix is singular at working precision.");
+  [rows[p],rows[j]]=[rows[j],rows[p]];const factor=inv(rows[j][j]);
+  rows[j]=rows[j].map(x=>times(x,factor));
+  for(let i=0;i<n;i++)if(i!==j){const f=rows[i][j];rows[i]=rows[i].map((x,k)=>plus(x,neg(times(f,rows[j][k]))));}
+ }
+ return rows.map(r=>r.slice(n));
+}
+function power(a,k){if(k<0)return power(inverse(a),-k);let out=eye(a.length);
+ while(k){if(k%2)out=mul(out,a);k=Math.floor(k/2);if(k)a=mul(a,a);}return out;}
+function inputs(family,m){
+ if(family==="d"){
+  if(!Number.isInteger(m)||m<3||m>128)throw Error("Choose an integer m from 3 to 128.");
+  const t=2*Math.PI/m, z=Math.cos(t), x=Math.sin(t);
+  return [[[c(1),c(0)],[c(0),c(-1)]],[[c(z),c(x)],[c(x),c(-z)]]];
+ }
+ const xi=c(Math.SQRT1_2,Math.SQRT1_2), a=mat(3,3,(i,j)=>i+j===1?xi:c(i===2&&j===2?-1:0)),
+ b=mat(3,3,(i,j)=>i===j?[xi,c(0,1),c(-1)][i]:c(0)), tuple=[a,b];
+ return tuple.map((_,g)=>mat(6,6,(i,j)=>{
+  if(Math.floor(i/3)!==g)return c(+(i===j));
+  const k=Math.floor(j/3),v=tuple[k][i%3][j%3];
+  return k===g?times(xi,v):times(k<g?xi:c(1),plus(v,c(-(i%3===j%3))));
+ }));
+}
+function parse(src,A,B){
+ const s=src.replace(/\s/g,""), ts=s.match(/\d+|[ABI()+*^=-]/g)||[];let pos=0;
+ if(ts.join("")!==s||ts.length>180)throw Error("Unknown token or equation too long.");
+ const take=t=>ts[pos]===t&&(pos++,true), integer=()=>/^\d+$/.test(ts[pos]);
+ function atom(){let v;
+  if(take("(")){v=expr();if(!take(")"))throw Error("Missing closing parenthesis.");}
+  else if(take("A"))v=A;else if(take("B"))v=B;else if(take("I"))v=eye(A.length);
+  else if(integer()){const k=Number(ts[pos++]);if(k>10000)throw Error("Scalar exceeds 10000.");v=scale(eye(A.length),c(k));}
+  else throw Error("Expected a generator, an integer or parentheses.");
+  if(take("^")){const sign=take("-")?-1:1;if(!integer())throw Error("Expected an integer power.");
+   const k=Number(ts[pos++]);if(k>128)throw Error("Power exceeds 128.");v=power(v,sign*k);}
+  return v;
+ }
+ function unary(){return take("-")?scale(unary(),c(-1)):atom();}
+ function product(){let v=unary();while(take("*"))v=mul(v,unary());return v;}
+ function expr(){let v=product();while(true){if(take("+"))v=add(v,product());else if(take("-"))v=sub(v,product());else return v;}}
+ const lhs=expr();if(!take("="))throw Error("Use one equality per line with explicit * for products.");
+ const rhs=expr();if(pos!==ts.length)throw Error("Unexpected trailing tokens.");
+ const mag=Math.max(1,...lhs.flat().map(abs),...rhs.flat().map(abs));
+ if(!Number.isFinite(mag)||mag>1e8)throw Error("Expression too large for reliable numerical rank decisions.");
+ return scale(sub(lhs,rhs),c(1/mag));
+}
+function append(basis,vector){
+ let v=vector.slice();
+ for(let pass=0;pass<2;pass++)for(const u of basis){const t=dot(u,v);v=v.map((x,i)=>plus(x,neg(times(u[i],t))));}
+ const norm=Math.hypot(...v.map(abs));if(norm<1e-9)return false;
+ basis.push(v.map(x=>times(x,c(1/norm))));return true;
+}
+function compute(f,m,src){
+ const [A,B]=inputs(f,m),n=A.length,removed=[];
+ const lines=src.split(/\n/).filter(l=>l.trim());if(lines.length>32)throw Error("Use at most 32 equations.");
+ for(const [k,line] of lines.entries()){
+  let d;try{d=parse(line,A,B);}catch(e){throw Error("Equation "+(k+1)+": "+e.message);}
+  for(let i=0;i<n;i++)if(removed.length<n)append(removed,col(d,i));
+ }
+ for(let j=0;j<removed.length&&removed.length<n;j++)for(const t of [A,B])if(removed.length<n)append(removed,mv(t,removed[j]));
+ const full=removed.slice();for(let j=0;j<n&&full.length<n;j++)append(full,col(eye(n),j));
+ const basis=full.slice(removed.length),q=basis.length;
+ const actions=[A,B].map(t=>mat(q,q,(i,j)=>dot(basis[i],mv(t,basis[j]))));
+ return {n,q,actions};
+}
+const el=id=>document.getElementById(id),fmt=x=>Math.abs(x)<1e-8?"0":Number(x.toFixed(5)).toString();
+function display(z){const [r,i]=z.map(fmt);return i==="0"?r:r+(Number(i)>=0?"+":"")+i+"i";}
+function render(){
+ const f=el("family").value;el("orderBox").hidden=f!=="d";el("detail").replaceChildren();
+ try{const {n,q,actions}=compute(f,Number(el("order").value),el("relations").value);
+  el("status").textContent=n+" → "+q+" dimensions · "+(q===0?"No gates survive.":q===n?"Full output survives.":"Nonzero proper quotient.");
+  if(q)actions.forEach((a,k)=>{const p=document.createElement("pre");p.textContent="AB"[k]+" =\n"+a.map(row=>row.map(display).join("    ")).join("\n");el("detail").append(p);});
+ }catch(e){el("status").textContent=e.message;}
+}
+if(typeof document!=="undefined"){
+ const presets={p:["d",4,"A*B+B*A=0"],h:["d",8,"A*B+B*A=0"],b:["d",3,"A*B*A=B*A*B"],q:["q",8,"A^4=I"]};
+ document.querySelectorAll("[data-preset]").forEach(btn=>btn.onclick=()=>{const [f,m,r]=presets[btn.dataset.preset];el("family").value=f;el("order").value=m;el("relations").value=r;render();});
+ el("family").onchange=render;el("order").onchange=render;el("run").onclick=render;render();
+}
+</script></html>
